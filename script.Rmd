@@ -2,11 +2,14 @@
 title: "script"
 output:
   word_document: default
+  pdf_document: default
   html_document: default
 date: "2026-11-16"
+editor_options: 
+  chunk_output_type: console
 ---
 
-#Primero cargamos los paquetes a usar y ordenar los indicadores socioeconomicoss que elegimos (ipc y desempleo) para poder hacer una base conjunta y calcular el promedio del indicador de 12 meses antes de la elección. 
+#Primero cargamos los paquetes a usar
 
 ```{r}
 library(readxl)
@@ -14,26 +17,6 @@ library(dplyr)
 library(lubridate)
 library(modelsummary)
 library(survival)
-```
-
-```{r}
-desempleo <- read_excel("data/desempleo.xlsx", skip = 2)
-ipc <- read_excel("data/ipc.xlsx", skip = 2)
-
-desempleo <- desempleo[, c(1, 5)]
-names(desempleo) <- c("mes", "desempleo")
-
-ipc <- ipc[, c(1, 2)]
-names(ipc) <- c("mes", "ipc")
-```
-
-#Unir indicadores economicos 
-```{r}
-
-desempleo$mes <- as.Date(desempleo$mes)
-ipc$mes <- as.Date(ipc$mes)
-
-economia <- left_join(desempleo, ipc, by = "mes")
 ```
 
 #Crear tabla con las elecciones 
@@ -53,20 +36,8 @@ elecciones <- data.frame(
 )
 ```
 
-#Aca calculamos el promedio de los indicadores economicos que usamos de los 12 meses anteriories
-```{r}
-elecciones$desempleo <- NA
-elecciones$ipc <- NA
 
-for (i in 1:nrow(elecciones)) {
-  mes_eleccion <- floor_date(elecciones$fecha[i], "month")
-  ventana <- filter(economia, mes >= mes_eleccion - months(12), mes < mes_eleccion)
-  elecciones$desempleo[i] <- round(mean(ventana$desempleo), 2)
-  elecciones$ipc[i] <- round(mean(ventana$ipc), 2)
-}
-```
-
-#Cargamos la base de esandalos y renombramos las columnas, tambien dejamos todos los nombres en minusculas para que sea mas facil
+#Cargamos la base de escandalos y renombramos las columnas, tambien dejamos todos los nombres en minusculas para que sea mas facil
 ```{r}
 escandalos <- read_excel("data/base.xlsx", sheet = "escandalos")
 
@@ -78,13 +49,13 @@ escandalos$candidato <- tolower(escandalos$candidato)
 escandalos$candidato <- chartr("áéíóúñü", "aeiounu", escandalos$candidato)
 ```
 
-#Los meses sin escandalos les dejamos magnitud vacía y creamos la variable de cada mes para poder indentificar los escandalos dentro del rango de meses 
+#Los meses sin escandalos quedan con magnitud 0 y creamos la variable de cada mes para poder identificar los escandalos dentro del rango de meses
 ```{r}
 escandalos$magnitud[is.na(escandalos$magnitud)] <- 0
 escandalos$mes_fecha <- as.Date(paste(escandalos$anio, escandalos$mes, "01", sep = "-"))
 ```
 
-#Cargamos las pestañas de candidaturas y candidaturas 
+#Cargamos las pestañas de candidaturas y candidatos 
 ```{r}
 candidaturas <- read_excel("data/base.xlsx", sheet = "candidaturas")
 names(candidaturas) <- c("candidato", "anio", "vuelta", "partido", "sector",
@@ -119,31 +90,44 @@ candidaturas$eleccion[candidaturas$anio == 2010] <- 2009
 
 ```
 
-#Escándalos por candidatura, cada candidatura suma solo los escándalos ocurridos en los 12 meses anteriores a su votación.
+#Escándalos por candidatura, cada candidatura suma solo los escándalos ocurridos en el mes de su votación y los 11 meses anteriores. Ademas del total, contamos cuantos escandalos hubo de cada tipo y de cada cercania
 
 ```{r}
+#Dejamos solo las columnas que necesitamos de la base de escandalos
+escandalos_meses <- escandalos[, c("candidato", "mes_fecha", "escandalo", "magnitud", "tipo", "cercania")]
 
-escandalos_meses<- escandalos[, c("candidato", "mes_fecha", "escandalo", "magnitud")]
-
+#Juntamos cada candidatura con su fecha de votacion y con los meses de escandalos de ese candidato
 cruce <- candidaturas |>
   select(candidato, eleccion, vuelta) |>
   left_join(elecciones[, c("eleccion", "vuelta", "fecha")], by = c("eleccion", "vuelta")) |>
-  left_join(escandalos_meses, by = "candidato")
+    left_join(escandalos_meses, by = "candidato", relationship = "many-to-many")
 
+#Dejamos solo los escandalos del mes de la eleccion y los 11 meses anteriores
 cruce <- cruce |>
   filter(mes_fecha >= floor_date(fecha, "month") - months(11),
          mes_fecha <= floor_date(fecha, "month"))
 
+#Resumimos en una fila por candidato, eleccion y vuelta
 resumen <- cruce |>
   group_by(candidato, eleccion, vuelta) |>
   summarise(
-    n_escandalos = sum(escandalo),   # cantidad de escándalos
-    magnitud_max = max(magnitud),    # gravedad del escándalo más grave
+    n_escandalos   = sum(escandalo),                                      # cantidad total de escandalos
+    magnitud_max   = max(magnitud),                                       # gravedad del escandalo mas grave
+    n_economico    = sum(escandalo == 1 & tipo == 1, na.rm = TRUE),       # escandalos economicos
+    n_corrupcion   = sum(escandalo == 1 & tipo == 2, na.rm = TRUE),       # escandalos de corrupcion
+    n_farandula    = sum(escandalo == 1 & tipo == 3, na.rm = TRUE),       # escandalos de farandula
+    n_controversia = sum(escandalo == 1 & tipo == 4, na.rm = TRUE),       # controversias politicas
+    n_personal     = sum(escandalo == 1 & cercania == 1, na.rm = TRUE),   # escandalos personales
+    n_familiar     = sum(escandalo == 1 & cercania == 2, na.rm = TRUE),   # escandalos familiares
+    n_partido      = sum(escandalo == 1 & cercania == 3, na.rm = TRUE),   # escandalos del partido
     .groups = "drop"
   )
 
+#Creamos la dummy de escandalo: 1 si tuvo al menos uno, 0 si no
 resumen$escandalo <- if_else(resumen$n_escandalos > 0, 1, 0)
+
 ```
+
 #Aqui unimos todas las tablas que hicimos a la base de candidaturas
 ```{r}
 base <- candidaturas %>%
@@ -171,6 +155,37 @@ base$n_escandalos[is.na(base$n_escandalos)] <- 0
 base$magnitud_max[is.na(base$magnitud_max)] <- 0
 base$escandalo[is.na(base$escandalo)] <- 0
 
+#Las candidaturas sin escandalos de cada tipo o cercania quedan con 0
+base$n_economico[is.na(base$n_economico)] <- 0
+base$n_corrupcion[is.na(base$n_corrupcion)] <- 0
+base$n_farandula[is.na(base$n_farandula)] <- 0
+base$n_controversia[is.na(base$n_controversia)] <- 0
+base$n_personal[is.na(base$n_personal)] <- 0
+base$n_familiar[is.na(base$n_familiar)] <- 0
+base$n_partido[is.na(base$n_partido)] <- 0
+
+#Creamos dummies de tipo: 1 si la candidatura tuvo al menos un escandalo de ese tipo, 0 si no
+base$d_economico    <- if_else(base$n_economico > 0, 1, 0)
+base$d_corrupcion   <- if_else(base$n_corrupcion > 0, 1, 0)
+base$d_farandula    <- if_else(base$n_farandula > 0, 1, 0)
+base$d_controversia <- if_else(base$n_controversia > 0, 1, 0)
+
+#Dummies de cercania: 1 si tuvo al menos un escandalo con esa cercania, 0 si no
+base$d_personal <- if_else(base$n_personal > 0, 1, 0)
+base$d_familiar <- if_else(base$n_familiar > 0, 1, 0)
+base$d_partido  <- if_else(base$n_partido > 0, 1, 0)
+
+#Dummies de magnitud (la categoria de referencia es 0 = sin consecuencias)
+base$d_mediatica <- if_else(base$magnitud_max == 1, 1, 0)
+base$d_politica  <- if_else(base$magnitud_max == 2, 1, 0)
+
+#Limpiamos los espacios sobrantes en los nombres de los partidos (por ejemplo "Ind. " con espacio al final)
+base$partido <- trimws(base$partido)
+
+#Partido tradicional: 1 si es de la Concertacion (PDC, PS, PPD, PRSD) o de la Alianza (UDI, RN), 0 si no
+tradicionales <- c("PDC", "PS", "PPD", "PRSD", "UDI", "RN")
+base$tradicional <- if_else(base$partido %in% tradicionales, 1, 0)
+
 #Carrera: la votación en que cada candidato compitió contra sus rivales (en 2013, 2017 y 2021 hubo dos primarias el mismo día, una por coalición)
 
 base <- base |>
@@ -182,22 +197,23 @@ base <- base |>
            TRUE ~ carrera))
 ```
 
-#Comprobamos la base final y que cada carrera tenga ganador y perdedor
+#Comprobamos la base final, que cada carrera tenga ganador y perdedor y cuantas candidaturas tienen cada tipo, cercania y magnitud de escandalo
+
 ```{r}
 nrow(base)
 sum(is.na(base$genero))
-sum(is.na(base$desempleo))
 sum(is.na(base$ideologia))
 
 table(base$carrera, base$gano)
+
+#Cuantas candidaturas tuvieron al menos un escandalo de cada tipo y cercania
+colSums(base[, c("d_economico", "d_corrupcion", "d_farandula", "d_controversia",
+                 "d_personal", "d_familiar", "d_partido")])
+
+#Cuantas candidaturas hay en cada nivel de magnitud
+table(base$magnitud_max)
 ```
 
-```{r}
-nrow(base)
-sum(is.na(base$genero))
-sum(is.na(base$desempleo))
-sum(is.na(base$ideologia))
-```
 
 #Revisamos cuantas candidaturas hay por género, presencia de escándalos y el cruce de ambas 
 
@@ -233,9 +249,9 @@ table(solo_escandalos$cercania)
 table(solo_escandalos$genero, solo_escandalos$tipo)
 ```
 
-# Resumen de las variables numéricas y comparamos los votos y victorias por genero 
+#Resumen de las variables numericas y comparamos los votos y victorias por genero y por vuelta
 ```{r}
-summary(base[, c("votos", "n_escandalos", "magnitud_max", "desempleo", "ipc")])
+summary(base[, c("votos", "n_escandalos", "magnitud_max", "ideologia")])
 
 #Promedio de votos y porcentaje de candidaturas ganadoras segun genero
 base %>%
@@ -251,6 +267,31 @@ base %>%
   summarise(promedio_votos = mean(votos))
 ```
 
+#Descriptivos de las variables de interes: cuantas mujeres participaron, cuantos votos obtuvieron y como se distribuyen los escandalos por genero
+```{r}
+#Cuantas candidaturas y cuantas personas distintas hay por genero (0 = hombre, 1 = mujer), con su promedio de votos y de escandalos
+base |>
+  group_by(genero) |>
+  summarise(candidaturas = n(),
+            personas = n_distinct(candidato),
+            promedio_votos = mean(votos),
+            promedio_escandalos = mean(n_escandalos))
+
+#Cuantas candidaturas de hombres y mujeres tuvieron cada tipo de escandalo
+base |>
+  group_by(genero) |>
+  summarise(economico = sum(d_economico),
+            corrupcion = sum(d_corrupcion),
+            farandula = sum(d_farandula),
+            controversia = sum(d_controversia))
+
+#Cuantas candidaturas de hombres y mujeres tuvieron cada cercania de escandalo
+base |>
+  group_by(genero) |>
+  summarise(personal = sum(d_personal),
+            familiar = sum(d_familiar),
+            partido = sum(d_partido))
+```
 #Ahora vemos graficos
 
 ```{r}
@@ -279,68 +320,99 @@ text(posiciones, promedio_vuelta + 4, labels = paste0(round(promedio_vuelta, 1),
           
 ```
 
-#Veremos los modelos ahora, primero vemos modelos lineales que explican el porcentaje de votos de cada candidatura, el 4 es de caracter multiplicativo
+#Veremos los modelos ahora, primero los modelos lineales que explican el porcentaje de votos de cada candidatura. Sacamos las variables socioeconomicas y nos centramos en los escandalos en todos sus formatos (cantidad, tipo, cercania y magnitud) y en el genero
+
 
 ```{r}
-# Modelo 1: solo variables de interes
-m1_votos <- lm(votos ~ n_escandalos + genero,
+# Modelo 1: modelo base con numero de escandalos, genero y controles politicos
+m1_votos <- lm(votos ~ n_escandalos + genero + ideologia + tradicional + vuelta,
                data = base)
 
-# Modelo 2: se agregan variables politicas
-m2_votos <- lm(votos ~ n_escandalos + genero + magnitud_max + ideologia + vuelta,
+# Modelo 2: tipo de escandalo
+m2_votos <- lm(votos ~ d_economico + d_corrupcion + d_farandula + d_controversia + genero + ideologia + tradicional + vuelta,
                data = base)
 
-# Modelo 3: se agregan controles economicos
-m3_votos <- lm(votos ~ n_escandalos + genero + magnitud_max + ideologia + vuelta + desempleo + ipc,
+# Modelo 3: cercania del escandalo (sin familiar, porque solo una candidatura tuvo un escandalo familiar)
+m3_votos <- lm(votos ~ d_personal + d_partido + genero + ideologia + tradicional + vuelta,
                data = base)
 
-# Modelo 4: modelo multiplicativo (interacción escándalos × género)
-m4_votos <- lm(votos ~ n_escandalos * genero + magnitud_max + ideologia + vuelta + desempleo + ipc,
+# Modelo 4: magnitud del escandalo
+m4_votos <- lm(votos ~ d_mediatica + d_politica + genero + ideologia + tradicional + vuelta,
+               data = base)
+
+# Modelo 5: modelo multiplicativo (interaccion escandalos x genero)
+m5_votos <- lm(votos ~ n_escandalos * genero + ideologia + tradicional + vuelta,
                data = base)
 ```
 
-#Aqui usamos un modelo logit condicional (clogit) que explican la probabilidad de ganar la vuelta comparando a cada candidatura solo son sus rivales de la misma carrera, strata(carrera) significa que cada candidatura se comara solo con sus rivales de la carrera.
+
+#Ahora vemos los modelos por separado para primarias y primera vuelta, solo con escandalos y genero
+
 ```{r}
-# Modelo 5: solo variables de interes
-c1_gano <- clogit(gano ~ n_escandalos + genero + strata(carrera),
+# Modelo 6: solo primarias
+m6_votos <- lm(votos ~ n_escandalos + genero,
+               data = filter(base, vuelta == "primaria"))
+
+# Modelo 7: solo primera vuelta
+m7_votos <- lm(votos ~ n_escandalos + genero,
+               data = filter(base, vuelta == "primera"))
+```
+
+
+#Aqui usamos un modelo logit condicional (clogit) que explican la probabilidad de ganar la vuelta comparando a cada candidatura solo con sus rivales de la misma carrera, strata(carrera) significa que cada candidatura se comara solo con sus rivales de la carrera.
+
+```{r}
+# Modelo 8: modelo base con numero de escandalos, genero, ideologia y partido tradicional
+c1_gano <- clogit(gano ~ n_escandalos + genero + ideologia + tradicional + strata(carrera),
                   data = base)
 
-# Modelo 6: se agregan magnitud e ideologia
-c2_gano <- clogit(gano ~ n_escandalos + genero + magnitud_max + ideologia + strata(carrera),
+# Modelo 9: tipo de escandalo
+c2_gano <- clogit(gano ~ d_economico + d_corrupcion + d_farandula + d_controversia + genero + ideologia + tradicional + strata(carrera),
                   data = base)
 
-# Modelo 7: modelo multiplicativo (interacción escandalos × genero)
-c3_gano <- clogit(gano ~ n_escandalos * genero + magnitud_max + ideologia + strata(carrera),
+# Modelo 10: modelo multiplicativo (interaccion escandalos x genero)
+c3_gano <- clogit(gano ~ n_escandalos * genero + ideologia + tradicional + strata(carrera),
                   data = base)
 ```
+
 
 #Asignamos nombres a las variables para las tablas y agrupamos en los modelos
 ```{r}
 library(modelsummary)
 
 cm <- c("(Intercept)" = "(Intercepto)",
-        "n_escandalos" = "N° de escándalos",
+        "n_escandalos" = "Numero de escandalos",
         "genero" = "Mujer",
-        "n_escandalos:genero" = "N° de escándalos × Mujer",
-        "magnitud_max" = "Magnitud del escándalo",
-        "ideologia" = "Ideología (izquierda a derecha)",
+        "n_escandalos:genero" = "Numero de escandalos x Mujer",
+        "d_economico" = "Escandalo economico",
+        "d_corrupcion" = "Escandalo de corrupcion",
+        "d_farandula" = "Escandalo de farandula",
+        "d_controversia" = "Controversia politica",
+        "d_personal" = "Cercania personal",
+        "d_familiar" = "Cercania familiar",
+        "d_partido" = "Cercania partidaria",
+        "d_mediatica" = "Magnitud: consecuencias mediaticas",
+        "d_politica" = "Magnitud: consecuencias politicas",
+        "ideologia" = "Ideologia (izquierda a derecha)",
+        "tradicional" = "Partido tradicional",
         "vueltaprimera" = "Primera vuelta",
-        "vueltasegunda" = "Segunda vuelta",
-        "desempleo" = "Desempleo",
-        "ipc" = "IPC")
+        "vueltasegunda" = "Segunda vuelta")
 ```
+
 
 #Listas de modelos
 ```{r}
 modelos_votos <- list("Modelo 1" = m1_votos,
                       "Modelo 2" = m2_votos,
                       "Modelo 3" = m3_votos,
-                      "Modelo 4" = m4_votos)
+                      "Modelo 4" = m4_votos,
+                      "Modelo 5" = m5_votos,
+                      "Modelo 6 (primarias)" = m6_votos,
+                      "Modelo 7 (primera vuelta)" = m7_votos)
 
-
-modelos_clogit <- list("Modelo 5" = c1_gano,
-                       "Modelo 6" = c2_gano,
-                       "Modelo 7" = c3_gano)
+modelos_clogit <- list("Modelo 8" = c1_gano,
+                       "Modelo 9" = c2_gano,
+                       "Modelo 10" = c3_gano)
 ```
 
 
@@ -362,6 +434,7 @@ modelsummary(modelos_clogit,
              output = "output/tabla_clogit.html")
 ```
 
+
 ```{r}
 # Ver la tabla de modelos lineales
 modelsummary(modelos_votos,
@@ -376,4 +449,28 @@ modelsummary(modelos_clogit,
              coef_map = cm,
              stars = T)
 ```
+#Grafico de valores predichos del modelo 10: probabilidad de ganar frente a un rival hombre sin escandalos y con la misma ideologia, segun el numero de escandalos, para hombres y mujeres
+```{r}
+#Sacamos los coeficientes del modelo 10
+coef_10 <- coef(c3_gano)
 
+#Numero de escandalos de 0 a 5
+escandalos_eje <- 0:5
+
+#Odds de ganar de un hombre y de una mujer con esa cantidad de escandalos
+odds_hombre <- exp(coef_10["n_escandalos"] * escandalos_eje)
+odds_mujer  <- exp(coef_10["n_escandalos"] * escandalos_eje + coef_10["genero"] + coef_10["n_escandalos:genero"] * escandalos_eje)
+
+#Pasamos las odds a probabilidad (en %)
+prob_hombre <- odds_hombre / (1 + odds_hombre) * 100
+prob_mujer  <- odds_mujer / (1 + odds_mujer) * 100
+
+#Linea continua = hombres, linea punteada = mujeres, la linea horizontal en 50% marca el empate
+plot(escandalos_eje, prob_hombre, type = "b", ylim = c(0, 100),
+     xlab = "Numero de escandalos",
+     ylab = "Probabilidad predicha de ganar (%)",
+     main = "Probabilidad predicha de ganar segun escandalos y genero")
+lines(escandalos_eje, prob_mujer, type = "b", lty = 2)
+abline(h = 50, lty = 3)
+legend("topleft", legend = c("Hombre", "Mujer"), lty = c(1, 2))
+```
